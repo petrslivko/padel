@@ -1,6 +1,6 @@
 // Service worker: aplikace funguje i bez připojení.
 // Při změně souborů zvyšte číslo verze, aby se stará cache smazala.
-const CACHE = "americano-v9";
+const CACHE = "americano-v11";
 const ASSETS = [
   "./",
   "./index.html",
