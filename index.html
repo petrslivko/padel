@@ -833,7 +833,7 @@
 
       // Adresa databáze Firebase (Realtime Database) pro živé výsledky, např. "https://nazev-default-rtdb.europe-west1.firebasedatabase.app".
       // Prázdná = QR kód nese jen stav v okamžiku zobrazení a sám se neaktualizuje.
-      const LIVE_DATABASE = "";
+      const LIVE_DATABASE = "https://padel-59213-default-rtdb.europe-west1.firebasedatabase.app";
 
       function encodeTournament() {
         const position = {};
@@ -886,11 +886,14 @@
       }
 
       /* Živé výsledky: pořadatel posílá zakódovaný turnaj do databáze pod náhodným číslem (id), diváci ho odtud průběžně čtou.
-         Zapisovat může jen ten, kdo zná klíč (key); ten zůstává v prohlížeči pořadatele a z databáze ho nelze přečíst. */
+         Zapisovat může jen ten, kdo zná klíč (key); ten zůstává v prohlížeči pořadatele a z databáze ho nelze přečíst.
+         Klíč má dvě podoby (a/b), které se střídají: p = podoba z minulého zápisu, w = nová. Bez toho by šlo přepsat
+         samotné pub, protože pravidla databáze vidí nezměněné w ze starého záznamu. */
 
       let liveTimer;
       let liveSending = false;
       let liveDirty = false;
+      let liveDenied = 0;
 
       function randomCode(length) {
         return Array.from(crypto.getRandomValues(new Uint8Array(length)), function (byte) { return (byte % 32).toString(32); }).join("");
@@ -915,22 +918,33 @@
         if (!liveDirty || liveSending || !state || !state.live) return;
         liveDirty = false;
         liveSending = true;
+        let failed = false;
         const live = state.live;
+        const last = live.last === "a" ? "a" : "b";
+        const next = last === "a" ? "b" : "a";
         const abort = new AbortController();
         const timeout = setTimeout(function () { abort.abort(); }, 10000);
         fetch(LIVE_DATABASE + "/t/" + live.id + ".json?print=silent", {
-          method: "PUT", signal: abort.signal, body: JSON.stringify({ pub: encodeTournament(), w: live.key })
+          method: "PUT", signal: abort.signal, body: JSON.stringify({ pub: encodeTournament(), p: live.key + last, w: live.key + next })
         }).then(function (response) {
+          // Po ztracené odpovědi nemusí být jisté, která podoba klíče v databázi je. Při odmítnutí se proto zkusí i druhá.
+          if (response.ok || response.status === 401) live.last = next;
+          if (response.status === 401 && ++liveDenied === 1) {
+            liveDirty = true;
+            return;
+          }
           if (!response.ok) throw new Error("HTTP " + response.status);
+          liveDenied = 0;
           if (state && state.live === live) showLiveStatus("Kamarádi vidí stav z " + new Date().toLocaleTimeString("cs", { hour: "2-digit", minute: "2-digit" }) + ". Další výsledky se jim ukážou samy.");
         }).catch(function (error) {
           console.error("Odeslání živých výsledků selhalo:", error);
-          liveDirty = true;
+          liveDenied = 0;
+          liveDirty = failed = true;
           showLiveStatus("Výsledky se zatím nepodařilo odeslat kamarádům, zkusím to znovu. Turnaj máte uložený.");
         }).then(function () {
           clearTimeout(timeout);
           liveSending = false;
-          if (liveDirty) sendLive(navigator.onLine === false ? 15000 : 5000);
+          if (liveDirty) sendLive(!failed ? 0 : navigator.onLine === false ? 15000 : 5000);
         });
       }
 
