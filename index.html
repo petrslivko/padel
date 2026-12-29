@@ -81,6 +81,8 @@
       color: var(--text); background: #111a16; font: inherit;
     }
     .helper { margin: 8px 0 0; font-size: 18px; }
+    .type-help { margin: 0 0 18px; }
+    .round-limit { margin-top: 18px; }
     .points-control { display: flex; align-items: center; gap: 8px; }
     .points-control input { min-width: 0; }
     .points-suffix { color: var(--muted); font-size: 19.5px; }
@@ -177,23 +179,32 @@
   <div class="shell">
     <header>
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">A</div>
+        <div class="brand-mark" aria-hidden="true">P</div>
         <div>
           <p class="eyebrow">Padelový turnaj</p>
-          <h1>Americano</h1>
+          <h1 id="app-title" class="hidden"></h1>
         </div>
       </div>
-      <div class="header-note">Každý bod se počítá.<br>Partneři se mění v každém kole.</div>
+      <div class="header-note">Každý bod se počítá.<br><span id="type-note"></span></div>
     </header>
 
     <section id="setup" class="panel">
       <div class="panel-heading">
         <div><h2>Nastavení turnaje</h2><p>Zadejte hráče a délku zápasu.</p></div>
-        <span class="badge">4–12 nebo 16 hráčů</span>
+        <span id="count-badge" class="badge">4–12 nebo 16 hráčů</span>
       </div>
       <form id="setup-form">
         <div class="form-row">
           <div>
+            <label class="field-label" for="type-select">Typ turnaje</label>
+            <div class="player-count-control">
+              <select id="type-select" required>
+                <option value="" selected>Vyberte typ</option>
+                <option value="americano">Americano</option>
+                <option value="mexicano">Mexicano</option>
+              </select>
+            </div>
+            <p id="type-help" class="helper type-help"></p>
             <label class="field-label" for="player-count-select">Počet hráčů</label>
             <div class="player-count-control">
               <select id="player-count-select" aria-label="Počet hráčů">
@@ -220,12 +231,20 @@
               <span class="points-suffix">bodů celkem</span>
             </div>
             <p class="helper">Např. 21 bodů: výsledek 12:9.</p>
+            <div id="round-limit-row" class="round-limit hidden">
+              <label class="field-label" for="round-limit">Počet kol</label>
+              <div class="points-control">
+                <input id="round-limit" type="number" min="1" max="50" required disabled>
+                <span class="points-suffix">kol</span>
+              </div>
+              <p class="helper">Všichni hrají v každém kole.</p>
+            </div>
           </div>
         </div>
         <p id="setup-error" class="error hidden" role="alert"></p>
         <div class="actions"><button class="primary" type="submit">Vytvořit turnaj <span aria-hidden="true">→</span></button></div>
       </form>
-      <p class="setup-foot">1 kurt pro 4–7 hráčů · 2 kurty pro 8–11 hráčů · 3 kurty pro 12 hráčů · 4 kurty pro 16 hráčů. Nikdo nehraje dvakrát se stejným spoluhráčem a všichni odehrají stejný počet zápasů. Po posledním kole turnaj skončí (např. pro 8 hráčů po 7. kole, pro 16 hráčů po 15. kole).</p>
+      <p id="setup-foot" class="setup-foot">1 kurt pro 4–7 hráčů · 2 kurty pro 8–11 hráčů · 3 kurty pro 12 hráčů · 4 kurty pro 16 hráčů.</p>
     </section>
 
     <section id="tournament" class="hidden">
@@ -247,6 +266,9 @@
             <div class="next-row">
               <p id="round-progress"></p>
               <button id="next-round" class="primary hidden" type="button">Vygenerovat další kolo →</button>
+            </div>
+            <div id="reseed-row" class="actions hidden">
+              <button id="reseed" class="secondary" type="button">Přenasadit kolo podle opraveného pořadí</button>
             </div>
             <div id="fix-previous-row" class="actions hidden">
               <button id="fix-previous" class="secondary" type="button">Opravit výsledky předchozích kol</button>
@@ -309,6 +331,8 @@
         12: { rounds: 11, base: [5, 7, 8, 0, 1, 2, 9, 3, 10, 6, 4, 11] },
         16: { rounds: 15, base: [15, 0, 1, 2, 3, 6, 9, 11, 4, 13, 8, 12, 5, 10, 7, 14] }
       };
+      const typeSelect = document.getElementById("type-select");
+      const roundLimit = document.getElementById("round-limit");
       let state = null;
       let toastTimer;
       let editingNames = false;
@@ -325,10 +349,62 @@
       }
 
       function totalRounds() {
-        return PLANS[state.players.length].rounds;
+        return state.totalRounds || PLANS[state.players.length].rounds;
+      }
+
+      function isMexicano() {
+        return state.type === "mexicano";
+      }
+
+      function isRoundDone(round) {
+        return round.matches.every(function (match) { return Boolean(getMatchResult(match)); });
+      }
+
+      // Mexicano: hráči seřazení podle pořadí se po čtyřech rozdělí na kurty. Na kurtu hraje 1. + 4. proti 2. + 3.;
+      // kdyby tak spolu někdo hrál dvakrát po sobě, použije se další rozdělení. Minulé kolo může ve čtveřici
+      // vyloučit nejvýš jedno ze tří rozdělení, takže se opakování vždy vyhne.
+      function seedMatches(ids, lastRound) {
+        const lastPairs = new Set();
+        if (lastRound) lastRound.matches.forEach(function (match) {
+          lastPairs.add(pairKey(match.teamA[0], match.teamA[1]));
+          lastPairs.add(pairKey(match.teamB[0], match.teamB[1]));
+        });
+        const matches = [];
+        for (let i = 0; i < ids.length; i += 4) {
+          const four = ids.slice(i, i + 4);
+          const teams = [[0, 3, 1, 2], [0, 2, 1, 3], [0, 1, 2, 3]].map(function (split) {
+            return split.map(function (position) { return four[position]; });
+          }).find(function (option) {
+            return !lastPairs.has(pairKey(option[0], option[1])) && !lastPairs.has(pairKey(option[2], option[3]));
+          });
+          matches.push({ court: i / 4 + 1, teamA: teams.slice(0, 2), teamB: teams.slice(2, 4), scoreA: "", scoreB: "" });
+        }
+        return matches;
+      }
+
+      function rankedIds(rounds) {
+        return rankPlayers(getStats(rounds)).map(function (player) { return player.id; });
+      }
+
+      function mexicanoRound() {
+        const order = state.rounds.length ? rankedIds(state.rounds) :
+          shuffle(state.players.map(function (player) { return player.id; }));
+        return { matches: seedMatches(order, state.rounds[state.rounds.length - 1]) };
+      }
+
+      // Vrátí nové nasazení, pokud oprava dřívějšího výsledku změnila pořadí a v aktuálním kole ještě není žádný výsledek.
+      function correctedSeeding() {
+        const previous = state.rounds.slice(0, -1);
+        const current = state.rounds[state.rounds.length - 1];
+        if (!isMexicano() || !previous.length || !previous.every(isRoundDone) ||
+            current.matches.some(function (match) { return match.scoreA !== ""; })) return null;
+        const matches = seedMatches(rankedIds(previous), previous[previous.length - 1]);
+        const teams = function (list) { return JSON.stringify(list.map(function (match) { return [match.teamA, match.teamB]; })); };
+        return teams(matches) === teams(current.matches) ? null : matches;
       }
 
       function nextRound() {
+        if (isMexicano()) return mexicanoRound();
         // Turnaje uložené starší verzí nemají vylosované pořadí, dohrají se původním losováním.
         if (!state.order) return makeRound();
         const plan = PLANS[state.players.length];
@@ -409,12 +485,13 @@
         updateComputedScore(match);
       }
 
-      function getStats() {
+      function getStats(rounds) {
+        rounds = rounds || state.rounds;
         const stats = {};
         state.players.forEach(function (player) {
           stats[player.id] = { played: 0, wins: 0, draws: 0, points: 0, against: 0 };
         });
-        state.rounds.forEach(function (round) {
+        rounds.forEach(function (round) {
           round.matches.forEach(function (match) {
             const result = getMatchResult(match);
             if (!result) return;
@@ -585,14 +662,18 @@
       function renderProgress(stats) {
         const round = state.rounds[state.rounds.length - 1];
         const isDone = function (match) { return Boolean(getMatchResult(match)); };
-        const roundDone = round.matches.every(isDone);
+        // Mexicano nasazuje podle pořadí, proto potřebuje úplné výsledky všech kol.
+        const roundDone = isRoundDone(round);
+        const ready = roundDone && (!isMexicano() || state.rounds.every(isRoundDone));
         const lastRound = state.rounds.length >= totalRounds();
-        const finished = lastRound && state.rounds.every(function (item) { return item.matches.every(isDone); });
+        const finished = lastRound && state.rounds.every(isRoundDone);
         document.getElementById("match-count").textContent = round.matches.filter(isDone).length + " / " + round.matches.length;
-        document.getElementById("next-round").classList.toggle("hidden", !roundDone || lastRound);
+        document.getElementById("next-round").classList.toggle("hidden", !ready || lastRound);
+        document.getElementById("reseed-row").classList.toggle("hidden", !correctedSeeding());
         document.getElementById("round-progress").textContent = finished ? "Všechna kola jsou odehraná." :
           !roundDone ? "K pokračování zadejte platné skóre ve všech zápasech." :
           lastRound ? "Turnaj ukončíte doplněním chybějících výsledků v předchozích kolech." :
+          !ready ? "Doplňte chybějící výsledky v předchozích kolech, podle pořadí se nasazuje další kolo." :
           "Všechny výsledky jsou zapsané. Můžete pokračovat.";
         const banner = document.getElementById("finished-notice");
         banner.classList.toggle("hidden", !finished);
@@ -677,6 +758,7 @@
         const active = Boolean(state);
         setup.classList.toggle("hidden", active);
         tournament.classList.toggle("hidden", !active);
+        renderType();
         if (!active) return;
         const round = state.rounds[state.rounds.length - 1];
         const stats = getStats();
@@ -690,6 +772,44 @@
         renderStandings(stats);
         renderPlayerList(stats);
         renderHistory();
+      }
+
+      function renderType() {
+        const type = state ? state.type || "americano" : typeSelect.value;
+        const mexicano = type === "mexicano";
+        const title = document.getElementById("app-title");
+        title.textContent = !type ? "" : mexicano ? "Mexicano" : "Americano";
+        title.classList.toggle("hidden", !type);
+        document.getElementById("type-note").textContent = !type ? "" : mexicano ? "Kurty se nasazují podle pořadí." : "Partneři se mění v každém kole.";
+        document.getElementById("type-help").textContent = !type ? "Americano: spoluhráči se střídají. Mexicano: kurty se nasazují podle pořadí." : mexicano ?
+          "1. kolo se vylosuje. Pak hrají nejlepší čtyři na kurtu 1, další čtyři na kurtu 2 atd., obvykle 1. + 4. proti 2. + 3. Stejní dva spolu nehrají dvakrát hned po sobě." :
+          "Nikdo nehraje dvakrát se stejným spoluhráčem a všichni odehrají stejný počet zápasů. Počet kol se určí podle počtu hráčů.";
+        document.getElementById("count-badge").textContent = mexicano ? "4, 8, 12 nebo 16 hráčů" : "4–12 nebo 16 hráčů";
+        document.getElementById("setup-foot").textContent = mexicano ?
+          "1 kurt pro 4 hráče · 2 kurty pro 8 hráčů · 3 kurty pro 12 hráčů · 4 kurty pro 16 hráčů." :
+          "1 kurt pro 4–7 hráčů · 2 kurty pro 8–11 hráčů · 3 kurty pro 12 hráčů · 4 kurty pro 16 hráčů.";
+        document.getElementById("round-limit-row").classList.toggle("hidden", !mexicano);
+        roundLimit.disabled = !mexicano;
+      }
+
+      function allowedCounts(type) {
+        return Object.keys(PLANS).map(Number).filter(function (count) { return type !== "mexicano" || count % 4 === 0; });
+      }
+
+      // Nabídne povolené počty hráčů; nepovolený zaokrouhlí nahoru, aby se neztratila už zapsaná jména.
+      function renderCountOptions() {
+        const counts = allowedCounts(typeSelect.value);
+        const current = Number(playerCountSelect.value);
+        const selected = counts.find(function (count) { return count >= current; });
+        playerCountSelect.innerHTML = counts.map(function (count) {
+          return '<option value="' + count + '">' + count + (count === 4 ? " hráči" : " hráčů") + '</option>';
+        }).join("");
+        playerCountSelect.value = String(selected);
+      }
+
+      function updateCount() {
+        renderPlayerFields();
+        roundLimit.value = PLANS[playerCountSelect.value].rounds;
       }
 
       function renderRoundNames() {
@@ -738,10 +858,15 @@
         event.preventDefault();
         const names = Array.from(playerFields.querySelectorAll("input")).map(function (input) { return input.value.trim(); });
         const points = Number(document.getElementById("point-limit").value);
+        const mexicano = typeSelect.value === "mexicano";
+        const rounds = Number(roundLimit.value);
         let message = "";
-        if (names.some(function (name) { return !name; })) message = "Vyplňte jméno každého hráče.";
+        if (!typeSelect.value) message = "Vyberte typ turnaje.";
+        else if (names.some(function (name) { return !name; })) message = "Vyplňte jméno každého hráče.";
         else if (new Set(names.map(function (name) { return name.toLocaleLowerCase("cs"); })).size !== names.length) message = "Každý hráč musí mít unikátní jméno.";
         else if (!Number.isInteger(points) || points < 1 || points > 999) message = "Počet bodů musí být celé číslo od 1 do 999.";
+        else if (!allowedCounts(typeSelect.value).includes(names.length)) message = "Pro tento počet hráčů nelze turnaj vytvořit.";
+        else if (mexicano && (!Number.isInteger(rounds) || rounds < 1 || rounds > 50)) message = "Počet kol musí být celé číslo od 1 do 50.";
         if (message) {
           setupError.textContent = message;
           setupError.classList.remove("hidden");
@@ -750,19 +875,27 @@
         setupError.classList.add("hidden");
         const courts = names.length <= 7 ? 1 : names.length <= 11 ? 2 : names.length <= 12 ? 3 : 4;
         state = {
+          type: mexicano ? "mexicano" : "americano",
           points: points,
           courts: courts,
           players: names.map(function (name, index) { return { id: "p" + index, name: name }; }),
           rounds: []
         };
-        state.order = shuffle(state.players.map(function (player) { return player.id; }));
+        if (mexicano) state.totalRounds = rounds;
+        else state.order = shuffle(state.players.map(function (player) { return player.id; }));
         state.rounds.push(nextRound());
         persist();
         render();
       });
 
-      playerCountSelect.addEventListener("change", renderPlayerFields);
-      renderPlayerFields();
+      playerCountSelect.addEventListener("change", updateCount);
+      typeSelect.addEventListener("change", function () {
+        renderCountOptions();
+        updateCount();
+        renderType();
+      });
+      renderCountOptions();
+      updateCount();
 
       matchesElement.addEventListener("input", function (event) {
         const input = event.target;
@@ -797,10 +930,19 @@
         const round = state.rounds[state.rounds.length - 1];
         if (!round.matches.every(function (match) { return getMatchResult(match); })) return;
         if (state.rounds.length >= totalRounds()) return;
+        if (isMexicano() && !state.rounds.every(isRoundDone)) return;
         state.rounds.push(nextRound());
         persist();
         render();
         window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+
+      document.getElementById("reseed").addEventListener("click", function () {
+        const matches = correctedSeeding();
+        if (!matches) return;
+        state.rounds[state.rounds.length - 1].matches = matches;
+        persist();
+        render();
       });
 
       document.getElementById("edit-names").addEventListener("click", function () {
@@ -868,7 +1010,7 @@
         if (saved) {
           const parsed = JSON.parse(saved);
           if (parsed && Array.isArray(parsed.players) && Array.isArray(parsed.rounds) && parsed.rounds.length &&
-              PLANS[parsed.players.length] &&Number.isInteger(parsed.points)) {
+              allowedCounts(parsed.type).includes(parsed.players.length) && Number.isInteger(parsed.points)) {
             state = parsed;
             state.rounds.forEach(function (round) {
               round.matches.forEach(updateComputedScore);
