@@ -142,6 +142,7 @@
     .history-line strong { color: var(--text); }
     .empty { margin: 0; padding: 16px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 19.5px; text-align: center; }
     .notice { margin: 0; padding: 10px 12px; border-radius: 10px; color: #e8f4d0; background: var(--green-dark); font-size: 18px; line-height: 1.5; }
+    .notice.finished { margin-bottom: 12px; border: 1px solid var(--green); font-size: 24px; font-weight: 800; }
     .toast { position: fixed; right: 20px; bottom: 20px; z-index: 3; max-width: calc(100vw - 40px); padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: #26352c; color: var(--text); box-shadow: 0 10px 30px #0005; }
     @media (max-width: 850px) {
       .layout { grid-template-columns: 1fr; }
@@ -218,7 +219,7 @@
         <p id="setup-error" class="error hidden" role="alert"></p>
         <div class="actions"><button class="primary" type="submit">Vytvořit turnaj <span aria-hidden="true">→</span></button></div>
       </form>
-      <p class="setup-foot">1 kurt pro 4–7 hráčů · 2 kurty pro 8–11 hráčů · 3 kurty pro 12 hráčů. Hráči, kteří zrovna nehrají, se střídají podle počtu odehraných kol.</p>
+      <p class="setup-foot">1 kurt pro 4–7 hráčů · 2 kurty pro 8–11 hráčů · 3 kurty pro 12 hráčů. Nikdo nehraje dvakrát se stejným spoluhráčem a všichni odehrají stejný počet zápasů. Po posledním kole turnaj skončí (např. pro 8 hráčů po 7. kole).</p>
     </section>
 
     <section id="tournament" class="hidden">
@@ -234,15 +235,19 @@
               <div class="metric"><span>Bodů v zápase</span><strong id="point-count">–</strong></div>
               <div class="metric"><span>Hotové zápasy</span><strong id="match-count">–</strong></div>
             </div>
+            <div id="finished-notice" class="notice finished hidden" role="status"></div>
             <div id="round-notice" class="notice hidden"></div>
             <div id="matches" class="match-list"></div>
             <div class="next-row">
               <p id="round-progress"></p>
               <button id="next-round" class="primary hidden" type="button">Vygenerovat další kolo →</button>
             </div>
+            <div id="fix-previous-row" class="actions hidden">
+              <button id="fix-previous" class="secondary" type="button">Opravit výsledky předchozích kol</button>
+            </div>
           </section>
-          <section class="panel">
-            <div class="panel-heading"><div><h2>Odehraná kola</h2><p>Přehled a oprava výsledků předchozích kol.</p></div></div>
+          <section class="panel" id="history-panel">
+            <div class="panel-heading"><div><h2>Odehraná kola</h2><p>Klepněte na kolo a přepište body první dvojice. Pořadí se hned přepočítá.</p></div></div>
             <div id="history"></div>
           </section>
         </div>
@@ -280,8 +285,54 @@
       const playerCountSelect = document.getElementById("player-count-select");
       const matchesElement = document.getElementById("matches");
       const standingsElement = document.getElementById("standings");
+      // Pevný rozpis pro 4–12 hráčů: nikdo nehraje dvakrát se stejným spoluhráčem a všichni odehrají stejně zápasů.
+      // Čtveřice čísel je jeden kurt (první dva proti druhým dvěma). V každém dalším kole se čísla
+      // posunou o 1 (modulo počet kol); číslo rovné počtu kol se neposouvá.
+      const PLANS = {
+        4: { rounds: 3, base: [3, 2, 1, 0] },
+        5: { rounds: 5, base: [3, 0, 1, 2] },
+        6: { rounds: 6, base: [2, 3, 5, 1] },
+        7: { rounds: 7, base: [3, 4, 6, 1] },
+        8: { rounds: 7, base: [4, 1, 2, 7, 6, 0, 5, 3] },
+        9: { rounds: 9, base: [6, 5, 8, 3, 7, 1, 0, 2] },
+        10: { rounds: 10, base: [7, 4, 5, 1, 8, 0, 2, 3] },
+        11: { rounds: 11, base: [5, 3, 6, 9, 4, 0, 8, 2] },
+        12: { rounds: 11, base: [5, 7, 8, 0, 1, 2, 9, 3, 10, 6, 4, 11] }
+      };
       let state = null;
       let toastTimer;
+
+      function shuffle(items) {
+        const result = items.slice();
+        for (let i = result.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const swap = result[i];
+          result[i] = result[j];
+          result[j] = swap;
+        }
+        return result;
+      }
+
+      function totalRounds() {
+        return PLANS[state.players.length].rounds;
+      }
+
+      function nextRound() {
+        // Turnaje uložené starší verzí nemají vylosované pořadí, dohrají se původním losováním.
+        if (!state.order) return makeRound();
+        const plan = PLANS[state.players.length];
+        const shift = state.rounds.length;
+        const ids = plan.base.map(function (number) {
+          return state.order[number === plan.rounds ? number : (number + shift) % plan.rounds];
+        });
+        const groups = [];
+        for (let i = 0; i < ids.length; i += 4) groups.push(ids.slice(i, i + 4));
+        return {
+          matches: shuffle(groups).map(function (group, index) {
+            return { court: index + 1, teamA: group.slice(0, 2), teamB: group.slice(2, 4), scoreA: "", scoreB: "" };
+          })
+        };
+      }
 
       function renderPlayerFields() {
         const values = Array.from(playerFields.querySelectorAll("input")).map(function (input) { return input.value; });
@@ -511,13 +562,43 @@
         return player ? player.name : "Neznámý hráč";
       }
 
-      function renderStandings(stats) {
-        const ranked = state.players.slice().sort(function (a, b) {
+      function rankPlayers(stats) {
+        return state.players.slice().sort(function (a, b) {
           const x = stats[a.id];
           const y = stats[b.id];
           return y.points - x.points || y.wins - x.wins ||
             (y.points - y.against) - (x.points - x.against) || y.played - x.played || a.name.localeCompare(b.name, "cs");
         });
+      }
+
+      function renderProgress(stats) {
+        const round = state.rounds[state.rounds.length - 1];
+        const isDone = function (match) { return Boolean(getMatchResult(match)); };
+        const roundDone = round.matches.every(isDone);
+        const lastRound = state.rounds.length >= totalRounds();
+        const finished = lastRound && state.rounds.every(function (item) { return item.matches.every(isDone); });
+        document.getElementById("match-count").textContent = round.matches.filter(isDone).length + " / " + round.matches.length;
+        document.getElementById("next-round").classList.toggle("hidden", !roundDone || lastRound);
+        document.getElementById("round-progress").textContent = finished ? "Všechna kola jsou odehraná." :
+          !roundDone ? "K pokračování zadejte platné skóre ve všech zápasech." :
+          lastRound ? "Turnaj ukončíte doplněním chybějících výsledků v předchozích kolech." :
+          "Všechny výsledky jsou zapsané. Můžete pokračovat.";
+        const banner = document.getElementById("finished-notice");
+        banner.classList.toggle("hidden", !finished);
+        if (finished) {
+          const ranked = rankPlayers(stats);
+          const best = stats[ranked[0].id];
+          const winners = ranked.filter(function (player) {
+            const stat = stats[player.id];
+            return stat.points === best.points && stat.wins === best.wins && stat.against === best.against;
+          }).map(function (player) { return player.name; });
+          banner.textContent = "🏆 Turnaj skončil. " + (winners.length > 1 ? "O první místo se dělí: " : "Vítěz: ") +
+            winners.join(", ") + " (" + best.points + " bodů).";
+        }
+      }
+
+      function renderStandings(stats) {
+        const ranked = rankPlayers(stats);
         standingsElement.innerHTML = ranked.map(function (player, index) {
           const stat = stats[player.id];
           return '<tr class="' + (index === 0 && stat.played > 0 ? "rank-top" : "") + '">' +
@@ -538,6 +619,7 @@
       function renderHistory() {
         const history = document.getElementById("history");
         const rounds = state.rounds.slice(0, -1).reverse();
+        document.getElementById("fix-previous-row").classList.toggle("hidden", !rounds.length);
         if (!rounds.length) {
           history.innerHTML = '<p class="empty">Po dokončení prvního kola se zde objeví jeho výsledky.</p>';
           return;
@@ -566,26 +648,20 @@
         tournament.classList.toggle("hidden", !active);
         if (!active) return;
         const round = state.rounds[state.rounds.length - 1];
-        const completed = round.matches.filter(function (match) { return getMatchResult(match); }).length;
         const stats = getStats();
-        document.getElementById("round-title").textContent = state.rounds.length + ". kolo";
+        document.getElementById("round-title").textContent = state.rounds.length + ". kolo" +
+          (state.rounds.length <= totalRounds() ? " z " + totalRounds() : "");
         document.getElementById("court-count").textContent = state.courts + (state.courts === 1 ? " kurt" : " kurty");
         document.getElementById("player-count").textContent = state.players.length;
         document.getElementById("point-count").textContent = state.points;
-        document.getElementById("match-count").textContent = completed + " / " + round.matches.length;
         matchesElement.innerHTML = round.matches.map(function (match, index) { return renderMatch(match, index, true); }).join("");
-        const allDone = completed === round.matches.length;
-        const nextButton = document.getElementById("next-round");
-        nextButton.classList.toggle("hidden", !allDone);
-        document.getElementById("round-progress").textContent = allDone ?
-          "Všechny výsledky jsou zapsané. Můžete pokračovat." :
-          "K pokračování zadejte platné skóre ve všech zápasech.";
+        renderProgress(stats);
         const idleIds = state.players.filter(function (player) {
           return !round.matches.some(function (match) { return match.teamA.concat(match.teamB).includes(player.id); });
         }).map(function (player) { return player.name; });
         const notice = document.getElementById("round-notice");
         if (idleIds.length) {
-          notice.textContent = "Toto kolo odpočívají: " + idleIds.join(", ") + ". Rozpis dalšího kola zohlední odehrané zápasy i předchozí pauzu.";
+          notice.textContent = "Toto kolo odpočívají: " + idleIds.join(", ") + ".";
           notice.classList.remove("hidden");
         } else notice.classList.add("hidden");
         renderStandings(stats);
@@ -595,14 +671,12 @@
 
       function refreshScores() {
         const round = state.rounds[state.rounds.length - 1];
-        let completed = 0;
         round.matches.forEach(function (match, index) {
           const result = getMatchResult(match);
           const card = matchesElement.children[index];
           const status = card.querySelector(".match-status");
           const hint = card.querySelector(".match-hint");
           if (result) {
-            completed++;
             status.textContent = "Výsledek zapsán";
             status.classList.add("done");
             hint.classList.add("hidden");
@@ -618,13 +692,8 @@
           const computedScore = card.querySelector("output");
           computedScore.textContent = match.scoreB === "" ? "–" : match.scoreB;
         });
-        const allDone = completed === round.matches.length;
-        document.getElementById("match-count").textContent = completed + " / " + round.matches.length;
-        document.getElementById("next-round").classList.toggle("hidden", !allDone);
-        document.getElementById("round-progress").textContent = allDone ?
-          "Všechny výsledky jsou zapsané. Můžete pokračovat." :
-          "K pokračování zadejte platné skóre ve všech zápasech.";
         const stats = getStats();
+        renderProgress(stats);
         renderStandings(stats);
         renderPlayerList(stats);
       }
@@ -650,7 +719,8 @@
           players: names.map(function (name, index) { return { id: "p" + index, name: name }; }),
           rounds: []
         };
-        state.rounds.push(makeRound());
+        state.order = shuffle(state.players.map(function (player) { return player.id; }));
+        state.rounds.push(nextRound());
         persist();
         render();
       });
@@ -682,6 +752,7 @@
           round.matches.filter(function (item) { return getMatchResult(item); }).length + " / " + round.matches.length + " zápasů";
         persist();
         const stats = getStats();
+        renderProgress(stats);
         renderStandings(stats);
         renderPlayerList(stats);
       });
@@ -689,10 +760,17 @@
       document.getElementById("next-round").addEventListener("click", function () {
         const round = state.rounds[state.rounds.length - 1];
         if (!round.matches.every(function (match) { return getMatchResult(match); })) return;
-        state.rounds.push(makeRound());
+        if (state.rounds.length >= totalRounds()) return;
+        state.rounds.push(nextRound());
         persist();
         render();
         window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+
+      document.getElementById("fix-previous").addEventListener("click", function () {
+        const latest = document.querySelector("#history details");
+        if (latest) latest.open = true;
+        document.getElementById("history-panel").scrollIntoView({ behavior: "smooth", block: "start" });
       });
 
       document.getElementById("new-tournament").addEventListener("click", function () {
